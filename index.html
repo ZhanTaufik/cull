@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CULL — Photo Sorter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=DM+Mono:wght@300;400&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root {
+    --bg: #0a0a0a;
+    --surface: #111111;
+    --border: #222222;
+    --text: #e8e0d0;
+    --muted: #555;
+    --amber: #c8973a;
+    --amber-dim: rgba(200,151,58,0.12);
+    --keep: #3a8c5c;
+    --keep-glow: rgba(58,140,92,0.3);
+    --toss: #8c3a3a;
+    --toss-glow: rgba(140,58,58,0.3);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'DM Mono', monospace;
+    min-height: 100vh;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Grain overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    pointer-events: none;
+    z-index: 9999;
+    opacity: 0.5;
+  }
+
+  /* ── SCREENS ── */
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 0.5s ease, transform 0.5s ease;
+  }
+  .screen.hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(0.97);
+  }
+
+  /* ── UPLOAD SCREEN ── */
+  #upload-screen {
+    gap: 40px;
+    padding: 40px;
+  }
+
+  .wordmark {
+    font-family: 'Cormorant Garamond', serif;
+    font-size: 72px;
+    font-weight: 300;
+    letter-spacing: 0.25em;
+    color: var(--amber);
+    line-height: 1;
+  }
+  .wordmark-sub {
+    font-size: 11px;
+    letter-spacing: 0.3em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-top: 8px;
+    text-align: center;
+  }
+
+  .drop-zone {
+    width: 480px;
+    max-width: 90vw;
+    aspect-ratio: 4/3;
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.3s, background 0.3s;
+  }
+  .drop-zone::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse at center, var(--amber-dim) 0%, transparent 70%);
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  .drop-zone:hover::before,
+  .drop-zone.drag-over::before { opacity: 1; }
+  .drop-zone:hover,
+  .drop-zone.drag-over { border-color: var(--amber); }
+
+  .drop-icon {
+    font-size: 40px;
+    opacity: 0.3;
+  }
+  .drop-label {
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    color: var(--muted);
+    text-align: center;
+    line-height: 1.8;
+  }
+  .drop-label strong {
+    color: var(--text);
+    font-weight: 400;
+  }
+
+  #file-input { display: none; }
+
+  .start-btn {
+    background: var(--amber);
+    color: #0a0a0a;
+    border: none;
+    padding: 14px 48px;
+    font-family: 'DM Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.25em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: opacity 0.2s, transform 0.1s;
+    display: none;
+  }
+  .start-btn:hover { opacity: 0.85; transform: translateY(-1px); }
+  .start-btn.visible { display: block; }
+
+  .file-count {
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+  }
+
+  /* ── SORT SCREEN ── */
+  #sort-screen { gap: 0; }
+
+  .sort-header {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    padding: 24px 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 10;
+  }
+
+  .sort-wordmark {
+    font-family: 'Cormorant Garamond', serif;
+    font-size: 22px;
+    font-weight: 300;
+    letter-spacing: 0.25em;
+    color: var(--amber);
+  }
+
+  .progress-info {
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.1em;
+  }
+
+  .progress-bar-wrap {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--border);
+  }
+  .progress-bar {
+    height: 100%;
+    background: var(--amber);
+    transition: width 0.4s ease;
+  }
+
+  /* Card stack */
+  .card-arena {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+
+  .card {
+    position: absolute;
+    width: min(380px, 80vw);
+    aspect-ratio: 3/4;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    transform-origin: bottom center;
+    transition: box-shadow 0.3s;
+    will-change: transform;
+  }
+  .card:active { cursor: grabbing; }
+
+  .card.stack-2 {
+    transform: rotate(2deg) translateY(8px) scale(0.97);
+    z-index: 1;
+    pointer-events: none;
+  }
+  .card.stack-3 {
+    transform: rotate(-1.5deg) translateY(16px) scale(0.94);
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  .card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+    draggable: false;
+  }
+
+  /* Decision overlay */
+  .card-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 0.1s;
+    pointer-events: none;
+  }
+  .card-overlay.keep { background: linear-gradient(135deg, var(--keep-glow), transparent); }
+  .card-overlay.toss { background: linear-gradient(225deg, var(--toss-glow), transparent); }
+
+  .decision-stamp {
+    font-family: 'Cormorant Garamond', serif;
+    font-size: 52px;
+    font-weight: 600;
+    font-style: italic;
+    letter-spacing: 0.05em;
+    border: 3px solid;
+    padding: 8px 20px;
+    transform: rotate(-12deg);
+  }
+  .keep .decision-stamp {
+    color: #5de09a;
+    border-color: #5de09a;
+  }
+  .toss .decision-stamp {
+    color: #e05d5d;
+    border-color: #e05d5d;
+    transform: rotate(12deg);
+  }
+
+  /* Photo info strip */
+  .photo-strip {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    padding: 12px 16px;
+    background: linear-gradient(transparent, rgba(0,0,0,0.7));
+    font-size: 10px;
+    color: rgba(255,255,255,0.5);
+    letter-spacing: 0.1em;
+  }
+
+  /* Action buttons */
+  .sort-actions {
+    position: absolute;
+    bottom: 36px;
+    display: flex;
+    align-items: center;
+    gap: 32px;
+    z-index: 10;
+  }
+
+  .action-btn {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    border: 1px solid;
+    background: transparent;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    transition: transform 0.15s, background 0.15s;
+  }
+  .action-btn:hover { transform: scale(1.12); }
+  .action-btn.toss-btn { border-color: var(--toss); color: #e05d5d; }
+  .action-btn.toss-btn:hover { background: rgba(140,58,58,0.2); }
+  .action-btn.keep-btn { border-color: var(--keep); color: #5de09a; }
+  .action-btn.keep-btn:hover { background: rgba(58,140,92,0.2); }
+
+  .action-label {
+    font-size: 10px;
+    letter-spacing: 0.2em;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .action-label kbd {
+    background: var(--border);
+    padding: 2px 6px;
+    font-family: 'DM Mono', monospace;
+    font-size: 9px;
+    color: var(--muted);
+    border-radius: 2px;
+  }
+
+  /* ── RESULTS SCREEN ── */
+  #results-screen {
+    flex-direction: column;
+    padding: 32px;
+    gap: 32px;
+    overflow-y: auto;
+    justify-content: flex-start;
+    padding-top: 80px;
+  }
+
+  .results-title {
+    font-family: 'Cormorant Garamond', serif;
+    font-size: 14px;
+    font-weight: 300;
+    letter-spacing: 0.4em;
+    color: var(--amber);
+    text-transform: uppercase;
+    text-align: center;
+  }
+
+  .results-stats {
+    display: flex;
+    gap: 64px;
+    justify-content: center;
+  }
+
+  .stat {
+    text-align: center;
+  }
+  .stat-num {
+    font-family: 'Cormorant Garamond', serif;
+    font-size: 56px;
+    font-weight: 300;
+    line-height: 1;
+  }
+  .stat-num.keep-color { color: #5de09a; }
+  .stat-num.toss-color { color: #e05d5d; }
+  .stat-label {
+    font-size: 10px;
+    letter-spacing: 0.25em;
+    color: var(--muted);
+    margin-top: 6px;
+  }
+
+  .results-panels {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    width: 100%;
+    max-width: 900px;
+  }
+
+  .results-panel {
+    border: 1px solid var(--border);
+    padding: 20px;
+  }
+
+  .panel-header {
+    font-size: 10px;
+    letter-spacing: 0.3em;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .panel-header.keep-color { color: #5de09a; }
+  .panel-header.toss-color { color: #e05d5d; }
+
+  .thumb-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 4px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+
+  .thumb {
+    aspect-ratio: 1;
+    overflow: hidden;
+    background: var(--border);
+  }
+  .thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .results-actions {
+    display: flex;
+    gap: 16px;
+  }
+
+  .res-btn {
+    padding: 12px 28px;
+    font-family: 'DM Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: opacity 0.2s;
+    border: 1px solid;
+    background: transparent;
+  }
+  .res-btn:hover { opacity: 0.7; }
+  .res-btn.primary {
+    background: var(--amber);
+    border-color: var(--amber);
+    color: #0a0a0a;
+  }
+  .res-btn.secondary {
+    border-color: var(--border);
+    color: var(--muted);
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); }
+</style>
+</head>
+<body>
+
+<div class="screen" id="upload-screen">
+  <div style="text-align:center">
+    <div class="wordmark">CULL</div>
+    <div class="wordmark-sub">Photo Sorting Studio</div>
+  </div>
+
+  <div class="drop-zone" id="drop-zone">
+    <div class="drop-icon">⬡</div>
+    <div class="drop-label">
+      <strong>Drop photos here</strong><br>
+      or click to select<br>
+      <span style="font-size:10px;opacity:0.5;margin-top:4px;display:block">JPG · PNG · WEBP · HEIC</span>
+    </div>
+    <input type="file" id="file-input" multiple accept="image/*">
+  </div>
+
+  <div class="file-count" id="file-count"></div>
+  <button class="start-btn" id="start-btn">Begin Culling →</button>
+</div>
+
+<div class="screen hidden" id="sort-screen">
+  <div class="progress-bar-wrap">
+    <div class="progress-bar" id="progress-bar" style="width:0%"></div>
+  </div>
+
+  <div class="sort-header">
+    <div class="sort-wordmark">CULL</div>
+    <div class="progress-info" id="progress-info">0 / 0</div>
+  </div>
+
+  <div class="card-arena" id="card-arena"></div>
+
+  <div class="sort-actions">
+    <div class="action-label">
+      <kbd>←</kbd>
+      TOSS
+    </div>
+    <button class="action-btn toss-btn" id="toss-btn" title="Toss (← or A)">✕</button>
+    <button class="action-btn keep-btn" id="keep-btn" title="Keep (→ or D)">✓</button>
+    <div class="action-label">
+      KEEP
+      <kbd>→</kbd>
+    </div>
+  </div>
+</div>
+
+<div class="screen hidden" id="results-screen">
+  <div class="results-title">Culling Complete</div>
+
+  <div class="results-stats">
+    <div class="stat">
+      <div class="stat-num keep-color" id="keep-count">0</div>
+      <div class="stat-label">KEEPERS</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num toss-color" id="toss-count">0</div>
+      <div class="stat-label">TOSSED</div>
+    </div>
+  </div>
+
+  <div class="results-panels">
+    <div class="results-panel">
+      <div class="panel-header keep-color">— KEEP</div>
+      <div class="thumb-grid" id="keep-grid"></div>
+    </div>
+    <div class="results-panel">
+      <div class="panel-header toss-color">— TOSS</div>
+      <div class="thumb-grid" id="toss-grid"></div>
+    </div>
+  </div>
+
+  <div class="results-actions">
+    <button class="res-btn primary" id="download-keep-btn">↓ Download Keepers (.ZIP)</button>
+    <button class="res-btn secondary" id="restart-btn">↺ Start Over</button>
+  </div>
+</div>
+
+<script>
+// ── STATE ──
+let photos = [];         // { file, url, name }
+let currentIndex = 0;
+let kept = [];
+let tossed = [];
+
+// ── DOM ──
+const uploadScreen = document.getElementById('upload-screen');
+const sortScreen   = document.getElementById('sort-screen');
+const resultsScreen = document.getElementById('results-screen');
+const dropZone     = document.getElementById('drop-zone');
+const fileInput    = document.getElementById('file-input');
+const fileCount    = document.getElementById('file-count');
+const startBtn     = document.getElementById('start-btn');
+const cardArena    = document.getElementById('card-arena');
+const progressBar  = document.getElementById('progress-bar');
+const progressInfo = document.getElementById('progress-info');
+const keepBtn      = document.getElementById('keep-btn');
+const tossBtn      = document.getElementById('toss-btn');
+
+// ── UPLOAD LOGIC ──
+dropZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', e => loadFiles(e.target.files));
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  loadFiles(e.dataTransfer.files);
+});
+
+// UPDATED: Using createObjectURL for memory efficiency and instant loading
+function loadFiles(files) {
+  const imageFiles = Array.from(files).filter(f => f.type.startsWith('image/'));
+  if (!imageFiles.length) return;
+
+  // Clear previous blob URLs to save memory
+  photos.forEach(p => URL.revokeObjectURL(p.url));
+  
+  photos = imageFiles.map(f => ({
+    name: f.name,
+    url: URL.createObjectURL(f) 
+  }));
+
+  fileCount.textContent = `${photos.length} photo${photos.length !== 1 ? 's' : ''} ready`;
+  startBtn.classList.add('visible');
+}
+
+startBtn.addEventListener('click', () => {
+  if (!photos.length) return;
+  currentIndex = 0;
+  kept = [];
+  tossed = [];
+  showScreen(sortScreen);
+  buildCards();
+});
+
+// ── SCREEN SWITCHING ──
+function showScreen(target) {
+  [uploadScreen, sortScreen, resultsScreen].forEach(s => s.classList.add('hidden'));
+  target.classList.remove('hidden');
+}
+
+// ── CARD BUILDING ──
+function buildCards() {
+  cardArena.innerHTML = '';
+  updateProgress();
+
+  const remaining = photos.length - currentIndex;
+  if (remaining <= 0) { showResults(); return; }
+
+  const count = Math.min(3, remaining);
+  for (let i = count - 1; i >= 0; i--) {
+    const photo = photos[currentIndex + i];
+    const card = createCard(photo, i);
+    cardArena.appendChild(card);
+  }
+
+  // Only make top card draggable
+  const topCard = cardArena.lastChild;
+  if (topCard) makeDraggable(topCard);
+}
+
+function createCard(photo, stackPos) {
+  const card = document.createElement('div');
+  card.className = 'card' + (stackPos === 1 ? ' stack-2' : stackPos === 2 ? ' stack-3' : '');
+  card.style.zIndex = 5 - stackPos;
+
+  const img = document.createElement('img');
+  img.src = photo.url;
+  img.alt = photo.name;
+  img.draggable = false;
+
+  const keepOverlay = document.createElement('div');
+  keepOverlay.className = 'card-overlay keep';
+  keepOverlay.innerHTML = '<div class="decision-stamp">KEEP</div>';
+
+  const tossOverlay = document.createElement('div');
+  tossOverlay.className = 'card-overlay toss';
+  tossOverlay.innerHTML = '<div class="decision-stamp">TOSS</div>';
+
+  const strip = document.createElement('div');
+  strip.className = 'photo-strip';
+  strip.textContent = photo.name;
+
+  card.appendChild(img);
+  card.appendChild(keepOverlay);
+  card.appendChild(tossOverlay);
+  card.appendChild(strip);
+
+  return card;
+}
+
+// ── DRAG / SWIPE ──
+function makeDraggable(card) {
+  let startX = 0, startY = 0;
+  let currentX = 0, currentY = 0;
+  let isDragging = false;
+  const THRESHOLD = 100;
+
+  const keepOverlay = card.querySelector('.card-overlay.keep');
+  const tossOverlay = card.querySelector('.card-overlay.toss');
+
+  function onStart(x, y) {
+    isDragging = true;
+    startX = x;
+    startY = y;
+    card.style.transition = 'none';
+  }
+
+  function onMove(x, y) {
+    if (!isDragging) return;
+    currentX = x - startX;
+    currentY = y - startY;
+    const rot = currentX * 0.07;
+    card.style.transform = `translate(${currentX}px, ${currentY}px) rotate(${rot}deg)`;
+
+    const progress = Math.min(Math.abs(currentX) / THRESHOLD, 1);
+    if (currentX > 0) {
+      keepOverlay.style.opacity = progress;
+      tossOverlay.style.opacity = 0;
+    } else if (currentX < 0) {
+      tossOverlay.style.opacity = progress;
+      keepOverlay.style.opacity = 0;
+    } else {
+      keepOverlay.style.opacity = 0;
+      tossOverlay.style.opacity = 0;
+    }
+  }
+
+  function onEnd() {
+    if (!isDragging) return;
+    isDragging = false;
+
+    if (currentX > THRESHOLD) {
+      flyAway(card, 'right');
+    } else if (currentX < -THRESHOLD) {
+      flyAway(card, 'left');
+    } else {
+      // Snap back
+      card.style.transition = 'transform 0.4s cubic-bezier(0.25,0.46,0.45,0.94)';
+      card.style.transform = '';
+      keepOverlay.style.opacity = 0;
+      tossOverlay.style.opacity = 0;
+    }
+    currentX = 0;
+    currentY = 0;
+  }
+
+  // Mouse
+  card.addEventListener('mousedown', e => { e.preventDefault(); onStart(e.clientX, e.clientY); });
+  window.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+  window.addEventListener('mouseup', onEnd);
+
+  // Touch
+  card.addEventListener('touchstart', e => { const t = e.touches[0]; onStart(t.clientX, t.clientY); }, { passive: true });
+  card.addEventListener('touchmove', e => { const t = e.touches[0]; onMove(t.clientX, t.clientY); }, { passive: true });
+  card.addEventListener('touchend', onEnd);
+}
+
+function flyAway(card, direction) {
+  const tx = direction === 'right' ? window.innerWidth : -window.innerWidth;
+  const rot = direction === 'right' ? 30 : -30;
+  card.style.transition = 'transform 0.45s cubic-bezier(0.55, 0, 1, 0.45), opacity 0.45s';
+  card.style.transform = `translate(${tx}px, -80px) rotate(${rot}deg)`;
+  card.style.opacity = '0';
+
+  if (direction === 'right') {
+    kept.push(photos[currentIndex]);
+  } else {
+    tossed.push(photos[currentIndex]);
+  }
+  currentIndex++;
+
+  setTimeout(() => {
+    card.remove();
+    updateProgress();
+    const remaining = photos.length - currentIndex;
+    if (remaining <= 0) {
+      setTimeout(showResults, 200);
+      return;
+    }
+    // Animate the stack cards forward
+    const cards = cardArena.querySelectorAll('.card');
+    cards.forEach((c, i) => {
+      c.style.transition = 'transform 0.3s ease';
+      if (i === cards.length - 1) {
+        // becomes top card
+        c.classList.remove('stack-2', 'stack-3');
+        c.style.transform = '';
+        setTimeout(() => makeDraggable(c), 50);
+      } else if (i === cards.length - 2) {
+        c.classList.remove('stack-3');
+        c.classList.add('stack-2');
+      }
+    });
+    // Add new background card if there's a photo for it
+    const nextBg = currentIndex + 2;
+    if (nextBg < photos.length) {
+      const newCard = createCard(photos[nextBg], 2);
+      cardArena.insertBefore(newCard, cardArena.firstChild);
+    }
+  }, 450);
+}
+
+// ── PROGRESS ──
+function updateProgress() {
+  const total = photos.length;
+  const done = currentIndex;
+  const pct = total ? (done / total) * 100 : 0;
+  progressBar.style.width = pct + '%';
+  progressInfo.textContent = `${done} / ${total}`;
+}
+
+// ── KEYBOARD ──
+document.addEventListener('keydown', e => {
+  if (sortScreen.classList.contains('hidden')) return;
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+    const top = cardArena.lastChild;
+    if (top) flyAway(top, 'right');
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+    const top = cardArena.lastChild;
+    if (top) flyAway(top, 'left');
+  }
+});
+
+keepBtn.addEventListener('click', () => {
+  const top = cardArena.lastChild;
+  if (top) flyAway(top, 'right');
+});
+tossBtn.addEventListener('click', () => {
+  const top = cardArena.lastChild;
+  if (top) flyAway(top, 'left');
+});
+
+// ── RESULTS ──
+function showResults() {
+  showScreen(resultsScreen);
+
+  document.getElementById('keep-count').textContent = kept.length;
+  document.getElementById('toss-count').textContent = tossed.length;
+
+  const keepGrid = document.getElementById('keep-grid');
+  const tossGrid = document.getElementById('toss-grid');
+  keepGrid.innerHTML = '';
+  tossGrid.innerHTML = '';
+
+  kept.forEach(p => {
+    const d = document.createElement('div');
+    d.className = 'thumb';
+    d.innerHTML = `<img src="${p.url}" alt="${p.name}" title="${p.name}">`;
+    keepGrid.appendChild(d);
+  });
+
+  tossed.forEach(p => {
+    const d = document.createElement('div');
+    d.className = 'thumb';
+    d.innerHTML = `<img src="${p.url}" alt="${p.name}" title="${p.name}">`;
+    tossGrid.appendChild(d);
+  });
+}
+
+// UPDATED: Using JSZip to download actual files
+document.getElementById('download-keep-btn').addEventListener('click', async function() {
+  if (kept.length === 0) {
+    alert("No photos to download!");
+    return;
+  }
+
+  const btn = this;
+  const originalText = btn.textContent;
+  
+  // Show a loading state
+  btn.textContent = "Generating ZIP...";
+  btn.style.opacity = "0.5";
+  btn.disabled = true;
+
+  try {
+    const zip = new JSZip();
+    const folder = zip.folder("cull_keepers");
+
+    // Loop through kept photos and add them to the zip
+    const promises = kept.map(async (photo) => {
+      const response = await fetch(photo.url);
+      const blob = await response.blob();
+      folder.file(photo.name, blob);
+    });
+
+    await Promise.all(promises);
+
+    // Generate the zip file
+    const content = await zip.generateAsync({ type: "blob" });
+    
+    // Trigger the download
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(content);
+    link.download = "keepers.zip";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+  } catch (err) {
+    console.error("Zipping failed:", err);
+    alert("Something went wrong while creating the zip.");
+  } finally {
+    // Reset button state
+    btn.textContent = originalText;
+    btn.style.opacity = "1";
+    btn.disabled = false;
+  }
+});
+
+// UPDATED: Proper memory cleanup on restart
+document.getElementById('restart-btn').addEventListener('click', () => {
+  // Revoke URLs to prevent memory leaks
+  photos.forEach(p => URL.revokeObjectURL(p.url));
+  
+  photos = []; kept = []; tossed = [];
+  currentIndex = 0;
+  fileInput.value = '';
+  fileCount.textContent = '';
+  startBtn.classList.remove('visible');
+  showScreen(uploadScreen);
+});
+</script>
+</body>
+</html>
